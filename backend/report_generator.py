@@ -25,6 +25,8 @@ def _fallback_report(candidate_name: str, job_title: str, extracted: Dict[str, A
     text_len = int(((extracted.get("resume_extraction") or {}).get("chars_extracted")) or 0)
     github_repos = len((github or {}).get("evidence") or [])
     has_linkedin = bool((profile or {}).get("provided"))
+    portfolio_links = extracted.get("portfolio_links") or []
+    has_portfolio = bool(portfolio_links)
 
     quality = 0
     quality += min(25, len(skills) * 2)
@@ -34,6 +36,7 @@ def _fallback_report(candidate_name: str, job_title: str, extracted: Dict[str, A
     quality += 5 if certs else 0
     quality += 10 if github_repos > 0 else 0
     quality += 5 if has_linkedin else 0
+    quality += 5 if has_portfolio else 0
     quality += 10 if text_len >= 800 else (5 if text_len >= 300 else 0)
     quality += 5 if len(matched) > 0 else 0
     quality = _clamp(quality)
@@ -68,6 +71,8 @@ def _fallback_report(candidate_name: str, job_title: str, extracted: Dict[str, A
         strengths.append("Education details detected.")
     if github.get("evidence"):
         strengths.append(f"Public GitHub evidence includes {len(github['evidence'])} recent repositories.")
+    if has_portfolio:
+        strengths.append(f"Portfolio link(s) found in the CV ({len(portfolio_links)}), giving recruiters work samples to review.")
     if not strengths:
         strengths.append("Some resume content was extracted, but strong evidence signals were limited.")
 

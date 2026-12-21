@@ -34,9 +34,12 @@ class Candidate(Base):
     email = Column(String(255), default="")
     github_url = Column(String(500), default="")
     linkedin_url = Column(String(500), default="")
+    portfolio_url = Column(String(500), default="")
     resume_filename = Column(String(255), default="")
     resume_text = Column(Text, default="")
     status = Column(String(50), default="new")  # new, reviewed, interview, hold
+    identity_verified = Column(Boolean, default=False)
+    identity_details = Column(JSON, default=dict)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     job = relationship("Job", back_populates="candidates")

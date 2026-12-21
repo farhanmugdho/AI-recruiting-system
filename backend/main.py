@@ -6,10 +6,12 @@ from sqlalchemy.orm import Session
 from typing import Optional, List
 import json
 import os
+import time
 
 from .database import Base, engine, get_db
 from . import models, schemas, auth
 from .resume_parser import extract_resume_text
+from .identity_verifier import verify_identity, extract_links
 from .skill_extractor import extract_skills_and_entities
 from .github_analyzer import analyze_github
 from .profile_analyzer import analyze_profile
@@ -29,6 +31,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _require_verified(candidate) -> None:
+    """Block the interview round unless all identity signals were verified."""
+    details = candidate.identity_details or {}
+    if not candidate.identity_verified or not details.get("verified"):
+        raise HTTPException(
+            status_code=403,
+            detail="Identity verification failed: this candidate is not eligible for the interview round.",
+        )
+
+
+def _interview_deadline() -> tuple:
+    now = time.time()
+    limit = int(settings.answer_time_limit_seconds or 15)
+    return now, round(now + limit, 3), limit
 
 
 @app.get("/api/health")
@@ -81,6 +99,7 @@ async def screen_candidate(
     email: str = Form(""),
     github_url: str = Form(""),
     linkedin_url: str = Form(""),
+    portfolio_url: str = Form(""),
     linkedin_profile_text: str = Form(""),
     job_title: str = Form("Junior Software Engineer"),
     required_skills: str = Form(""),  # comma-separated or JSON list
@@ -111,10 +130,27 @@ async def screen_candidate(
         "warning": extracted_file.get("warning", ""),
         "chars_extracted": len(resume_text),
     }
+    extracted["portfolio_links"] = extract_links(resume_text, "portfolio")
 
     # 3) External evidence (GitHub + LinkedIn authorized/manual)
     github = await analyze_github(github_url)
     profile = analyze_profile(linkedin_url, linkedin_profile_text)
+
+    # 3b) Identity gate: CV, email, GitHub and LinkedIn must describe one person.
+    #     A mismatch stops the workflow here — no assessment is saved and the
+    #     candidate never reaches the interview round.
+    identity = verify_identity(
+        name=name,
+        email=email,
+        github_url=github_url,
+        linkedin_url=linkedin_url,
+        portfolio_url=portfolio_url,
+        resume_text=resume_text,
+        github_evidence=github,
+        linkedin_evidence=profile,
+    )
+    if not identity["verified"]:
+        raise HTTPException(status_code=400, detail=identity["summary"])
 
     # 4) Semantic matching
     match = semantic_match(req_skills, extracted.get("skills", []), resume_text, github)
@@ -129,9 +165,12 @@ async def screen_candidate(
         email=email,
         github_url=github_url,
         linkedin_url=linkedin_url,
+        portfolio_url=portfolio_url,
         resume_filename=resume.filename or "",
         resume_text=resume_text[:20000],
         status="new",
+        identity_verified=True,
+        identity_details=identity,
     )
     db.add(candidate)
     db.commit()
@@ -145,7 +184,7 @@ async def screen_candidate(
     assessment = models.Assessment(
         candidate_id=candidate.id,
         extracted=extracted,
-        evidence={"github": github, "linkedin": profile},
+        evidence={"github": github, "linkedin": profile, "identity": identity},
         match=match,
         overall_score=overall,
         recommendation=report.get("recommendation", "Needs human review"),
@@ -163,11 +202,14 @@ async def screen_candidate(
             "email": candidate.email,
             "github_url": candidate.github_url,
             "linkedin_url": candidate.linkedin_url,
+            "portfolio_url": candidate.portfolio_url,
             "resume_filename": candidate.resume_filename,
             "status": candidate.status,
+            "identity_verified": candidate.identity_verified,
         },
         "extracted": extracted,
-        "evidence": {"github": github, "linkedin": profile},
+        "evidence": {"github": github, "linkedin": profile, "identity": identity},
+        "identity": identity,
         "match": match,
         "report": report,
         "disclaimer": "Decision-support only. No automatic rejection or selection was performed. A human recruiter should review the evidence."
@@ -187,8 +229,10 @@ def list_candidates(db: Session = Depends(get_db), user=Depends(auth.require_use
             "email": c.email,
             "github_url": c.github_url,
             "linkedin_url": c.linkedin_url,
+            "portfolio_url": c.portfolio_url,
             "resume_filename": c.resume_filename,
             "status": c.status,
+            "identity_verified": bool(c.identity_verified and (c.identity_details or {}).get("verified")),
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "assessment": {
                 "overall_score": a.overall_score,
@@ -211,7 +255,10 @@ def get_candidate(candidate_id: int, db: Session = Depends(get_db), user=Depends
     a = c.assessment
     return {
         "id": c.id, "name": c.name, "email": c.email, "github_url": c.github_url, "linkedin_url": c.linkedin_url,
+        "portfolio_url": c.portfolio_url,
         "resume_filename": c.resume_filename, "status": c.status,
+        "identity_verified": bool(c.identity_verified and (c.identity_details or {}).get("verified")),
+        "identity": c.identity_details,
         "resume_text_preview": (c.resume_text or "")[:2000],
         "assessment": {
             "overall_score": a.overall_score,
@@ -230,6 +277,8 @@ def update_status(candidate_id: int, status: str = Form(...), db: Session = Depe
     c = db.query(models.Candidate).filter(models.Candidate.id == candidate_id).first()
     if not c:
         raise HTTPException(status_code=404, detail="Candidate not found")
+    if status == "interview":
+        _require_verified(c)
     c.status = status
     db.commit()
     return {"ok": True, "status": c.status}
@@ -245,6 +294,7 @@ async def interview_generate(
     c = db.query(models.Candidate).filter(models.Candidate.id == candidate_id).first()
     if not c or not c.assessment:
         raise HTTPException(status_code=404, detail="Candidate or assessment not found")
+    _require_verified(c)
     a = c.assessment
     job_title = c.job.title if c.job else "the target role"
     required = (a.match or {}).get("required_skills") or []
@@ -265,17 +315,22 @@ async def interview_start(
     c = db.query(models.Candidate).filter(models.Candidate.id == candidate_id).first()
     if not c or not c.assessment:
         raise HTTPException(status_code=404, detail="Candidate or assessment not found")
+    _require_verified(c)
     a = c.assessment
     job_title = c.job.title if c.job else "the target role"
     required = (a.match or {}).get("required_skills") or (a.extracted or {}).get("skills") or []
     q = first_interview_question(job_title, required, a.extracted or {})
+    started_at, deadline, limit = _interview_deadline()
     return {
         "candidate_id": c.id,
         "job_title": job_title,
         "question": q,
         "question_number": 1,
         "total_questions": 5,
-        "pass_rule": "Minimum 8/10 required to pass the interview."
+        "time_limit_seconds": limit,
+        "question_started_at": started_at,
+        "deadline": deadline,
+        "pass_rule": f"Minimum 8/10 required to pass the interview. Answer each question within {limit} seconds."
     }
 
 
@@ -284,20 +339,46 @@ async def interview_chat(payload: dict, db: Session = Depends(get_db), user=Depe
     candidate_id = int(payload.get("candidate_id") or 0)
     history = payload.get("history") or []
     answer = str(payload.get("answer") or "").strip()
-    if not candidate_id or not answer:
-        raise HTTPException(status_code=400, detail="candidate_id and answer are required")
+    timed_out = bool(payload.get("timed_out"))
+    try:
+        deadline = float(payload.get("deadline"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Interview timer data is missing. Restart the interview and try again.")
+    if not candidate_id:
+        raise HTTPException(status_code=400, detail="candidate_id is required")
+    if not answer and not timed_out:
+        raise HTTPException(status_code=400, detail="An answer is required before the 15-second timer expires.")
     c = db.query(models.Candidate).filter(models.Candidate.id == candidate_id).first()
     if not c or not c.assessment:
         raise HTTPException(status_code=404, detail="Candidate or assessment not found")
+    _require_verified(c)
+    # Server-side enforcement: the client cannot grant itself extra time.
+    if time.time() > deadline + 0.75:
+        timed_out = True
+        answer = ""
+    limit = int(settings.answer_time_limit_seconds or 15)
     a = c.assessment
     job_title = c.job.title if c.job else "the target role"
     required = (a.match or {}).get("required_skills") or (a.extracted or {}).get("skills") or []
-    result = await next_interview_turn(job_title, required, a.extracted or {}, a.match or {}, history, answer)
+    result = await next_interview_turn(
+        job_title, required, a.extracted or {}, a.match or {}, history, answer,
+        timed_out=timed_out, time_limit_seconds=limit,
+    )
     # store latest Q/A for record
     last_q = next((m.get("content") for m in reversed(history) if m.get("role") == "assistant"), None)
     if last_q:
-        db.add(models.InterviewQuestion(candidate_id=c.id, question=last_q, category="interview", rationale=f"Candidate answer score: {result.get('answer_score_out_of_10','-')}/10. {result.get('evaluation','')}"))
+        timeout_note = " ANSWER TIMED OUT (15-second limit)." if timed_out else ""
+        db.add(models.InterviewQuestion(
+            candidate_id=c.id,
+            question=last_q,
+            category="interview",
+            rationale=f"Candidate answer score: {result.get('answer_score_out_of_10','-')}/10. {result.get('evaluation','')}{timeout_note}",
+        ))
         db.commit()
+    result["time_limit_seconds"] = limit
+    if not result.get("done"):
+        _, result["deadline"], _ = _interview_deadline()
+        result["question_started_at"] = time.time()
     return result
 
 

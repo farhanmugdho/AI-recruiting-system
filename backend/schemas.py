@@ -44,6 +44,8 @@ class CandidateOut(BaseModel):
     email: str
     github_url: str
     linkedin_url: str
+    portfolio_url: str = ""
+    identity_verified: bool = False
     resume_filename: str
     status: str
     job_id: Optional[int] = None

@@ -1,5 +1,8 @@
-﻿import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useRef, useState } from "react";
 import { screenCandidate, getCandidates, startInterview, sendInterviewAnswer, getJobs, createJob } from "./api";
+
+const ANSWER_TIME_LIMIT_SECONDS = 15;
+const ANSWER_TIME_LIMIT_MS = ANSWER_TIME_LIMIT_SECONDS * 1000;
 
 const DEFAULT_SKILLS = {
   "Junior Software Engineer": "Python, Java, Data Structures, Algorithms, SQL, REST APIs, OOP, Git",
@@ -50,6 +53,7 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [github, setGithub] = useState("");
   const [linkedin, setLinkedin] = useState("");
+  const [portfolio, setPortfolio] = useState("");
   const [linkedinProfile, setLinkedinProfile] = useState("");
   const [resume, setResume] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -59,7 +63,25 @@ export default function App() {
   const [chat, setChat] = useState([]);
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
-  const [interviewMeta, setInterviewMeta] = useState({ started: false, done: false, score: null, passed: null, questionNumber: 0, totalQuestions: 5 });
+  const [timeLeftMs, setTimeLeftMs] = useState(ANSWER_TIME_LIMIT_MS);
+  const timedOutRef = useRef(false);
+  const submitLockRef = useRef(false);
+  const [interviewMeta, setInterviewMeta] = useState({
+    started: false, done: false, score: null, passed: null, questionNumber: 0, totalQuestions: 5,
+    deadline: null, timeLimitSeconds: ANSWER_TIME_LIMIT_SECONDS,
+  });
+
+  function resetInterviewState() {
+    setChat([]);
+    setChatInput("");
+    setTimeLeftMs(ANSWER_TIME_LIMIT_MS);
+    timedOutRef.current = false;
+    submitLockRef.current = false;
+    setInterviewMeta({
+      started: false, done: false, score: null, passed: null, questionNumber: 0, totalQuestions: 5,
+      deadline: null, timeLimitSeconds: ANSWER_TIME_LIMIT_SECONDS,
+    });
+  }
 
   async function refresh() {
     try { setCandidates(await getCandidates()); } catch {}
@@ -74,14 +96,18 @@ export default function App() {
 
   async function handleSubmit(e) {
     e.preventDefault();
-    setError(""); setResult(null); setChat([]); setChatInput(""); setInterviewMeta({ started: false, done: false, score: null, passed: null, questionNumber: 0, totalQuestions: 5 });
+    setError(""); setResult(null); resetInterviewState();
     if (!name.trim()) return setError("Candidate name is required.");
+    if (!email.trim()) return setError("Email is required for identity verification.");
+    if (!github.trim()) return setError("GitHub profile URL is required for identity verification.");
+    if (!linkedin.trim()) return setError("LinkedIn profile URL is required for identity verification.");
     if (!resume) return setError("Please upload a resume (PDF, DOCX, or image).");
     const fd = new FormData();
     fd.append("name", name);
     fd.append("email", email);
     fd.append("github_url", github);
     fd.append("linkedin_url", linkedin);
+    fd.append("portfolio_url", portfolio);
     fd.append("linkedin_profile_text", linkedinProfile);
     fd.append("job_title", jobTitle);
     fd.append("required_skills", requiredSkills);
@@ -101,10 +127,18 @@ export default function App() {
   async function handleStartInterview() {
     if (!result?.candidate?.id) return;
     setError(""); setChatLoading(true);
+    resetInterviewState();
     try {
       const data = await startInterview(result.candidate.id);
       setChat([{ role: "assistant", content: data.question }]);
-      setInterviewMeta({ started: true, done: false, score: null, passed: null, questionNumber: data.question_number || 1, totalQuestions: data.total_questions || 5, passRule: data.pass_rule });
+      setTimeLeftMs((data.time_limit_seconds || ANSWER_TIME_LIMIT_SECONDS) * 1000);
+      timedOutRef.current = false;
+      setInterviewMeta({
+        started: true, done: false, score: null, passed: null,
+        questionNumber: data.question_number || 1, totalQuestions: data.total_questions || 5,
+        passRule: data.pass_rule, deadline: data.deadline,
+        timeLimitSeconds: data.time_limit_seconds || ANSWER_TIME_LIMIT_SECONDS,
+      });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -112,31 +146,74 @@ export default function App() {
     }
   }
 
-  async function handleSendAnswer() {
-    if (!result?.candidate?.id || !chatInput.trim() || chatLoading || interviewMeta.done) return;
-    const answer = chatInput.trim();
-    const nextHistory = [...chat, { role: "user", content: answer }];
+  async function submitAnswer(answerText, isTimedOut = false) {
+    if (!result?.candidate?.id || chatLoading || interviewMeta.done || submitLockRef.current) return;
+    if (!isTimedOut && !answerText.trim()) return;
+    submitLockRef.current = true;
+    const answer = answerText.trim();
+    const nextHistory = [...chat, { role: "user", content: isTimedOut ? "(time expired)" : answer }];
     setChat(nextHistory);
     setChatInput("");
     setChatLoading(true);
     try {
-      const data = await sendInterviewAnswer({ candidate_id: result.candidate.id, history: chat, answer });
+      const data = await sendInterviewAnswer({
+        candidate_id: result.candidate.id,
+        history: chat,
+        answer,
+        deadline: interviewMeta.deadline,
+        timed_out: isTimedOut,
+      });
       const updated = [...nextHistory];
       updated[updated.length - 1] = { ...updated[updated.length - 1], score: data.answer_score_out_of_10, evaluation: data.evaluation };
       if (data.done) {
         updated.push({ role: "assistant", content: data.summary || "Interview completed." });
-        setInterviewMeta({ started: true, done: true, score: data.score_out_of_10, passed: data.passed, questionNumber: data.question_number || interviewMeta.totalQuestions, totalQuestions: data.total_questions || 5, passRule: data.pass_rule });
+        setInterviewMeta({
+          started: true, done: true, score: data.score_out_of_10, passed: data.passed,
+          questionNumber: data.question_number || interviewMeta.totalQuestions,
+          totalQuestions: data.total_questions || 5, passRule: data.pass_rule || interviewMeta.passRule,
+          deadline: null, timeLimitSeconds: data.time_limit_seconds || interviewMeta.timeLimitSeconds,
+        });
       } else {
         updated.push({ role: "assistant", content: data.next_question });
-        setInterviewMeta(m => ({ ...m, started: true, done: false, score: data.score_out_of_10, passed: null, questionNumber: data.question_number || (m.questionNumber + 1), totalQuestions: data.total_questions || 5, passRule: data.pass_rule || m.passRule }));
+        setTimeLeftMs((data.time_limit_seconds || interviewMeta.timeLimitSeconds) * 1000);
+        timedOutRef.current = false;
+        setInterviewMeta(m => ({
+          ...m, started: true, done: false, score: data.score_out_of_10, passed: null,
+          questionNumber: data.question_number || (m.questionNumber + 1),
+          totalQuestions: data.total_questions || 5, passRule: data.pass_rule || m.passRule,
+          deadline: data.deadline, timeLimitSeconds: data.time_limit_seconds || m.timeLimitSeconds,
+        }));
       }
       setChat(updated);
     } catch (e) {
       setError(e.message);
     } finally {
       setChatLoading(false);
+      submitLockRef.current = false;
     }
   }
+
+  function handleSendAnswer() {
+    submitAnswer(chatInput, false);
+  }
+
+  // The countdown is driven by the deadline returned by the server. It pauses
+  // while the AI is generating the next question and resets on every question.
+  useEffect(() => {
+    if (!interviewMeta.started || interviewMeta.done || chatLoading || !interviewMeta.deadline) return;
+    const target = interviewMeta.deadline * 1000;
+    const tick = () => setTimeLeftMs(Math.max(0, Math.round(target - Date.now())));
+    tick();
+    const id = setInterval(tick, 100);
+    return () => clearInterval(id);
+  }, [interviewMeta.deadline, interviewMeta.started, interviewMeta.done, chatLoading]);
+
+  useEffect(() => {
+    if (!interviewMeta.started || interviewMeta.done || chatLoading || !interviewMeta.deadline) return;
+    if (timeLeftMs > 0 || timedOutRef.current) return;
+    timedOutRef.current = true;
+    submitAnswer("", true);
+  }, [timeLeftMs, interviewMeta.started, interviewMeta.done, chatLoading, interviewMeta.deadline]);
 
   async function handleCreateJob() {
     const skills = requiredSkills.split(",").map(s=>s.trim()).filter(Boolean);
@@ -182,17 +259,21 @@ export default function App() {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium mb-1">Email</label>
+                  <label className="block text-sm font-medium mb-1">Email * (must match your CV)</label>
                   <input value={email} onChange={e=>setEmail(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="name@email.com" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium mb-1">GitHub profile/repo URL</label>
+                  <label className="block text-sm font-medium mb-1">GitHub profile URL * (same person)</label>
                   <input value={github} onChange={e=>setGithub(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="https://github.com/username" />
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium mb-1">LinkedIn URL (authorized/user-provided only; no scraping)</label>
+                <label className="block text-sm font-medium mb-1">LinkedIn URL * (authorized/user-provided only; no scraping)</label>
                 <input value={linkedin} onChange={e=>setLinkedin(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="https://linkedin.com/in/..." />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">Portfolio URL (optional — included in your resume review)</label>
+                <input value={portfolio} onChange={e=>setPortfolio(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="https://your-portfolio.example.com" />
               </div>
               <div>
                 <label className="block text-sm font-medium mb-1">LinkedIn/profile summary (optional, user-provided)</label>
@@ -203,7 +284,8 @@ export default function App() {
                 <input type="file" accept=".pdf,.docx,image/*" onChange={e=>setResume(e.target.files?.[0] || null)} className="w-full text-sm" />
                 <p className="text-xs text-slate-500 mt-1">PDF/DOCX extracted server-side (PyMuPDF/python-docx). Images use OCR when Tesseract is installed.</p>
               </div>
-              {error && <div className="rounded-lg bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 text-sm">{error}</div>}
+              <p className="text-xs text-slate-500">Your CV, email, GitHub and LinkedIn must belong to the same person. A mismatch stops the application before the interview round.</p>
+              {error && <div className="rounded-lg bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 text-sm whitespace-pre-wrap" role="alert">{error}</div>}
               <button type="submit" disabled={loading} className="bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-medium px-4 py-2.5 rounded-lg">
                 {loading ? "Analyzing CV..." : "Screen & add to shortlist"}
               </button>
@@ -213,7 +295,7 @@ export default function App() {
 
         {result && (
           <div className="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <Section title="3. CV verdict (AI-assisted)" right={<Badge tone={verdictTone}>{a.verdict || "Assessment ready"}</Badge>}>
+            <Section title="3. CV verdict (AI-assisted)" right={<div className="flex flex-wrap gap-2 justify-end"><Badge tone={result?.identity?.verified ? "green" : "red"}>{result?.identity?.verified ? "Identity verified" : "Identity mismatch"}</Badge><Badge tone={verdictTone}>{a.verdict || "Assessment ready"}</Badge></div>}>
               <div className="space-y-3 mb-4">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <div className="text-xs text-slate-500">CV Rating</div>
@@ -276,6 +358,16 @@ export default function App() {
                   <div className="text-slate-700">{result?.evidence?.linkedin?.summary}</div>
                   {(result?.evidence?.linkedin?.notes||[]).map((n,i)=><div key={i} className="text-amber-700 text-xs mt-1">{n}</div>)}
                 </div>
+                <div className="pt-2 border-t border-slate-200">
+                  <div className="font-medium">Portfolio (resume option)</div>
+                  <div className="text-slate-700 break-all">{result?.candidate?.portfolio_url || "Not provided"}</div>
+                  {(ex?.portfolio_links||[]).length > 0 && <div className="text-xs text-slate-500 mt-1">Also found in CV: {(ex.portfolio_links||[]).join(", ")}</div>}
+                </div>
+                <div className="pt-2 border-t border-slate-200">
+                  <div className="font-medium">Identity verification</div>
+                  <div className={result?.identity?.verified ? "text-emerald-700" : "text-rose-700"}>{result?.identity?.summary}</div>
+                  {(result?.identity?.warnings||[]).map((w,i)=><div key={i} className="text-amber-700 text-xs mt-1">Note: {w}</div>)}
+                </div>
               </div>
             </Section>
           </div>
@@ -283,8 +375,8 @@ export default function App() {
 
         {interviewMeta.started && (
           <div className="mt-6">
-            <Section title="4. AI interview (live chat)" right={<div className="flex items-center gap-2"><Badge tone={interviewMeta.passed === true ? "green" : interviewMeta.passed === false ? "red" : "blue"}>{interviewMeta.done ? (interviewMeta.passed ? "Passed" : "Not passed") : "In progress"}</Badge><Badge tone="slate">Score: {interviewMeta.score ?? "-"} / 10</Badge></div>}>
-              <p className="text-sm text-slate-600 mb-3">One question at a time. Minimum score to pass: <span className="font-semibold">8/10</span>.</p>
+            <Section title="4. AI interview (live chat)" right={<div className="flex items-center gap-2"><Badge tone={interviewMeta.passed === true ? "green" : interviewMeta.passed === false ? "red" : "blue"}>{interviewMeta.done ? (interviewMeta.passed ? "Passed" : "Not passed") : "In progress"}</Badge><Badge tone={timeLeftMs <= 5000 && !interviewMeta.done ? "red" : "slate"}>{interviewMeta.done ? "Time up" : `${(timeLeftMs / 1000).toFixed(1)}s left`}</Badge><Badge tone="slate">Score: {interviewMeta.score ?? "-"} / 10</Badge></div>}>
+              <p className="text-sm text-slate-600 mb-3">One question at a time. You have <span className="font-semibold">{interviewMeta.timeLimitSeconds}s</span> to answer each question; the answer auto-submits with a zero score when time expires. Minimum score to pass: <span className="font-semibold">8/10</span>.</p>
               <div className="border border-slate-200 rounded-xl bg-slate-50 p-3 h-80 overflow-y-auto space-y-3">
                 {chat.map((m, i) => (
                   <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
@@ -297,10 +389,23 @@ export default function App() {
                 ))}
                 {chatLoading && <div className="text-sm text-slate-500">AI is thinking...</div>}
               </div>
+              {!interviewMeta.done && (
+                <div className="mt-3">
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span className={timeLeftMs <= 5000 ? "font-medium text-rose-700" : "text-slate-600"}>
+                      {timeLeftMs <= 5000 ? "Hurry up — time is almost over" : `Answer within ${interviewMeta.timeLimitSeconds} seconds`}
+                    </span>
+                    <span className={timeLeftMs <= 5000 ? "font-semibold text-rose-700" : "text-slate-600"}>{(timeLeftMs / 1000).toFixed(1)}s</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div className={`h-full ${timeLeftMs <= 5000 ? "bg-rose-500" : "bg-blue-600"}`} style={{ width: `${Math.min(100, (timeLeftMs / ANSWER_TIME_LIMIT_MS) * 100)}%` }} />
+                  </div>
+                </div>
+              )}
               {!interviewMeta.done ? (
                 <div className="mt-3 flex gap-2">
-                  <textarea value={chatInput} onChange={e=>setChatInput(e.target.value)} rows={3} className="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm" placeholder="Type your answer here..." />
-                  <button onClick={handleSendAnswer} disabled={chatLoading || !chatInput.trim()} className="self-end px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium disabled:opacity-60">Send</button>
+                  <textarea value={chatInput} onChange={e=>setChatInput(e.target.value)} rows={3} disabled={chatLoading || timeLeftMs === 0} className="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm disabled:bg-slate-100" placeholder={timeLeftMs === 0 ? "Time expired — moving on..." : "Type your answer here..."} />
+                  <button onClick={handleSendAnswer} disabled={chatLoading || timeLeftMs === 0 || !chatInput.trim()} className="self-end px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium disabled:opacity-60">Send</button>
                 </div>
               ) : (
                 <div className={`mt-3 p-3 rounded-lg border text-sm ${interviewMeta.passed ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-rose-50 border-rose-200 text-rose-800"}`}>
@@ -317,14 +422,15 @@ export default function App() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left border-b border-slate-200 text-slate-500">
-                    <th className="py-2 pr-3">Candidate</th><th className="py-2 pr-3">Score</th><th className="py-2 pr-3">Recommendation</th><th className="py-2 pr-3">Status</th><th className="py-2">Summary</th>
+                    <th className="py-2 pr-3">Candidate</th><th className="py-2 pr-3">Identity</th><th className="py-2 pr-3">Score</th><th className="py-2 pr-3">Recommendation</th><th className="py-2 pr-3">Status</th><th className="py-2">Summary</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {candidates.length===0 && <tr><td colSpan="5" className="py-4 text-slate-500">No candidates screened yet.</td></tr>}
+                  {candidates.length===0 && <tr><td colSpan="6" className="py-4 text-slate-500">No candidates screened yet.</td></tr>}
                   {candidates.map(c => (
                     <tr key={c.id} className="border-b border-slate-100 align-top">
-                      <td className="py-2 pr-3"><div className="font-medium">{c.name}</div><div className="text-xs text-slate-500">{c.email}</div></td>
+                      <td className="py-2 pr-3"><div className="font-medium">{c.name}</div><div className="text-xs text-slate-500">{c.email}</div>{c.portfolio_url && <div className="text-xs text-slate-400 break-all">{c.portfolio_url}</div>}</td>
+                      <td className="py-2 pr-3"><Badge tone={c.identity_verified ? "green" : "red"}>{c.identity_verified ? "Verified" : "Not verified"}</Badge></td>
                       <td className="py-2 pr-3"><div>{Math.round(c.assessment?.overall_score||0)}%</div></td>
                       <td className="py-2 pr-3">{c.assessment?.recommendation || "—"}</td>
                       <td className="py-2 pr-3"><Badge>{c.status}</Badge></td>

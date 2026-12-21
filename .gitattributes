@@ -1,0 +1,16 @@
+# Help GitHub Linguist report every language actually used by this project.
+# The backend is Python, the UI is React/JSX + JavaScript + Tailwind CSS.
+*.py linguist-language=Python
+*.jsx linguist-language=JavaScript
+*.js linguist-language=JavaScript
+*.css linguist-language=CSS
+*.html linguist-language=HTML
+Dockerfile linguist-language=Dockerfile
+*.yml linguist-language=YAML
+*.yaml linguist-language=YAML
+*.json linguist-language=JSON
+
+# Generated/dependency files should not skew the language breakdown.
+frontend/dist/** linguist-generated=true
+frontend/node_modules/** linguist-generated=true
+node_modules/** linguist-generated=true

@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     github_token: Optional[str] = None
     llm_provider: str = "openai"  # openai | gemini
     llm_model: str = "gpt-4o-mini"
+    answer_time_limit_seconds: int = 15  # hard limit for each interview answer
 
     class Config:
         env_file = ".env"

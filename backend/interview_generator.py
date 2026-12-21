@@ -140,7 +140,16 @@ def _next_fallback_question(job_title: str, required_skills: List[str], history:
     return "Do you have any questions about the role, or is there something important from your CV you want to highlight?"
 
 
-async def next_interview_turn(job_title: str, required_skills: List[str], extracted: Dict[str, Any], match: Dict[str, Any], history: List[Dict[str, str]], answer: str) -> Dict[str, Any]:
+async def next_interview_turn(
+    job_title: str,
+    required_skills: List[str],
+    extracted: Dict[str, Any],
+    match: Dict[str, Any],
+    history: List[Dict[str, str]],
+    answer: str,
+    timed_out: bool = False,
+    time_limit_seconds: int = 15,
+) -> Dict[str, Any]:
     """Return evaluation of latest answer + next question or final result. Score is out of 10."""
     total_questions = 5
     # history contains assistant questions and user answers in order
@@ -148,7 +157,13 @@ async def next_interview_turn(job_title: str, required_skills: List[str], extrac
     assistant_qs = [m for m in history if m.get("role") == "assistant"]
     last_question = assistant_qs[-1]["content"] if assistant_qs else f"Tell me about yourself and your fit for {job_title}."
 
-    eval_result = _score_answer(answer, last_question, required_skills)
+    if timed_out:
+        eval_result = {
+            "score_out_of_10": 0.0,
+            "feedback": f"Time expired — the {time_limit_seconds}-second answer limit was reached. No points awarded.",
+        }
+    else:
+        eval_result = _score_answer(answer, last_question, required_skills)
     # collect per-answer scores from history metadata if present
     prev_scores = []
     for m in history:
@@ -165,7 +180,7 @@ async def next_interview_turn(job_title: str, required_skills: List[str], extrac
     provider = (settings.llm_provider or "openai").lower()
     llm_result = None
     try:
-        if provider == "openai" and settings.openai_api_key and not settings.openai_api_key.startswith("sk-dummy"):
+        if not timed_out and provider == "openai" and settings.openai_api_key and not settings.openai_api_key.startswith("sk-dummy"):
             from openai import OpenAI
             client = OpenAI(api_key=settings.openai_api_key)
             sys = (
@@ -197,7 +212,7 @@ async def next_interview_turn(job_title: str, required_skills: List[str], extrac
             data = json.loads(resp.choices[0].message.content or "{}")
             if isinstance(data, dict):
                 llm_result = data
-        elif provider == "gemini" and settings.gemini_api_key:
+        elif not timed_out and provider == "gemini" and settings.gemini_api_key:
             import google.generativeai as genai
             genai.configure(api_key=settings.gemini_api_key)
             model = genai.GenerativeModel(settings.llm_model or "gemini-1.5-flash")
@@ -242,6 +257,8 @@ async def next_interview_turn(job_title: str, required_skills: List[str], extrac
             "improvements": ([] if passed else ["Provide more specific examples, measurable impact, and deeper technical detail to reach 8/10+."]),
             "question_number": answered_count,
             "total_questions": total_questions,
+            "timed_out": timed_out,
+            "time_limit_seconds": time_limit_seconds,
         }
 
     return {
@@ -252,7 +269,9 @@ async def next_interview_turn(job_title: str, required_skills: List[str], extrac
         "next_question": next_q or _next_fallback_question(job_title, required_skills, history + [{"role":"user","content":answer}], (match or {}).get("missing", [])),
         "question_number": answered_count + 1,
         "total_questions": total_questions,
-        "pass_rule": "Minimum 8/10 required to pass the interview."
+        "pass_rule": "Minimum 8/10 required to pass the interview.",
+        "timed_out": timed_out,
+        "time_limit_seconds": time_limit_seconds,
     }
 
 
