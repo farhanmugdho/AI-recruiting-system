@@ -1,0 +1,344 @@
+﻿import React, { useEffect, useState } from "react";
+import { screenCandidate, getCandidates, startInterview, sendInterviewAnswer, getJobs, createJob } from "./api";
+
+const DEFAULT_SKILLS = {
+  "Junior Software Engineer": "Python, Java, Data Structures, Algorithms, SQL, REST APIs, OOP, Git",
+  "UI/UX Designer": "Figma, User Research, Wireframing, Prototyping, Usability Testing, Interaction Design",
+  "Cybersecurity Engineer": "Network Security, Threat Analysis, SIEM, Incident Response, Linux, Scripting",
+};
+
+function Badge({ children, tone = "slate" }) {
+  const tones = {
+    slate: "bg-slate-100 text-slate-700",
+    green: "bg-emerald-100 text-emerald-700",
+    amber: "bg-amber-100 text-amber-800",
+    red: "bg-rose-100 text-rose-700",
+    blue: "bg-blue-100 text-blue-700",
+  };
+  return <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${tones[tone] || tones.slate}`}>{children}</span>;
+}
+
+function ScoreBar({ label, value }) {
+  const v = Math.max(0, Math.min(100, Number(value || 0)));
+  const color = v >= 75 ? "bg-emerald-500" : v >= 50 ? "bg-amber-500" : "bg-rose-500";
+  return (
+    <div>
+      <div className="flex justify-between text-xs text-slate-600 mb-1"><span>{label}</span><span>{Math.round(v)}%</span></div>
+      <div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className={`h-full ${color}`} style={{ width: `${v}%` }} /></div>
+    </div>
+  );
+}
+
+function Section({ title, children, right }) {
+  return (
+    <section className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+      <div className="flex items-start justify-between gap-4 mb-4">
+        <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
+        {right}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export default function App() {
+  const [jobs, setJobs] = useState([]);
+  const [jobTitle, setJobTitle] = useState("Junior Software Engineer");
+  const [experience, setExperience] = useState("0-2 years");
+  const [requiredSkills, setRequiredSkills] = useState(DEFAULT_SKILLS["Junior Software Engineer"]);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [github, setGithub] = useState("");
+  const [linkedin, setLinkedin] = useState("");
+  const [linkedinProfile, setLinkedinProfile] = useState("");
+  const [resume, setResume] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);
+  const [candidates, setCandidates] = useState([]);
+  const [chat, setChat] = useState([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [interviewMeta, setInterviewMeta] = useState({ started: false, done: false, score: null, passed: null, questionNumber: 0, totalQuestions: 5 });
+
+  async function refresh() {
+    try { setCandidates(await getCandidates()); } catch {}
+    try { setJobs(await getJobs()); } catch {}
+  }
+  useEffect(() => { refresh(); }, []);
+
+  function onJobTitleChange(v) {
+    setJobTitle(v);
+    if (DEFAULT_SKILLS[v]) setRequiredSkills(DEFAULT_SKILLS[v]);
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError(""); setResult(null); setChat([]); setChatInput(""); setInterviewMeta({ started: false, done: false, score: null, passed: null, questionNumber: 0, totalQuestions: 5 });
+    if (!name.trim()) return setError("Candidate name is required.");
+    if (!resume) return setError("Please upload a resume (PDF, DOCX, or image).");
+    const fd = new FormData();
+    fd.append("name", name);
+    fd.append("email", email);
+    fd.append("github_url", github);
+    fd.append("linkedin_url", linkedin);
+    fd.append("linkedin_profile_text", linkedinProfile);
+    fd.append("job_title", jobTitle);
+    fd.append("required_skills", requiredSkills);
+    fd.append("resume", resume);
+    setLoading(true);
+    try {
+      const data = await screenCandidate(fd);
+      setResult(data);
+      await refresh();
+    } catch (err) {
+      setError(err.message || "Screening failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleStartInterview() {
+    if (!result?.candidate?.id) return;
+    setError(""); setChatLoading(true);
+    try {
+      const data = await startInterview(result.candidate.id);
+      setChat([{ role: "assistant", content: data.question }]);
+      setInterviewMeta({ started: true, done: false, score: null, passed: null, questionNumber: data.question_number || 1, totalQuestions: data.total_questions || 5, passRule: data.pass_rule });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
+  async function handleSendAnswer() {
+    if (!result?.candidate?.id || !chatInput.trim() || chatLoading || interviewMeta.done) return;
+    const answer = chatInput.trim();
+    const nextHistory = [...chat, { role: "user", content: answer }];
+    setChat(nextHistory);
+    setChatInput("");
+    setChatLoading(true);
+    try {
+      const data = await sendInterviewAnswer({ candidate_id: result.candidate.id, history: chat, answer });
+      const updated = [...nextHistory];
+      updated[updated.length - 1] = { ...updated[updated.length - 1], score: data.answer_score_out_of_10, evaluation: data.evaluation };
+      if (data.done) {
+        updated.push({ role: "assistant", content: data.summary || "Interview completed." });
+        setInterviewMeta({ started: true, done: true, score: data.score_out_of_10, passed: data.passed, questionNumber: data.question_number || interviewMeta.totalQuestions, totalQuestions: data.total_questions || 5, passRule: data.pass_rule });
+      } else {
+        updated.push({ role: "assistant", content: data.next_question });
+        setInterviewMeta(m => ({ ...m, started: true, done: false, score: data.score_out_of_10, passed: null, questionNumber: data.question_number || (m.questionNumber + 1), totalQuestions: data.total_questions || 5, passRule: data.pass_rule || m.passRule }));
+      }
+      setChat(updated);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
+  async function handleCreateJob() {
+    const skills = requiredSkills.split(",").map(s=>s.trim()).filter(Boolean);
+    try {
+      await createJob({ title: jobTitle, experience_level: experience, required_skills: skills, description: `Role: ${jobTitle}. Experience: ${experience}.` });
+      await refresh();
+    } catch (e) { setError(e.message); }
+  }
+
+  const a = result?.report || {};
+  const m = result?.match || {};
+  const ex = result?.extracted || {};
+  const verdictTone = a.verdict_label === "good" ? "green" : a.verdict_label === "weak" ? "red" : "amber";
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <div className="max-w-7xl mx-auto px-4 py-8">
+        <div className="mb-8">
+          <p className="text-sm font-medium text-blue-700 mb-1">AI-powered hiring workflow</p>
+          <h1 className="text-3xl font-bold text-slate-900">AI Recruitment System</h1>
+          <p className="text-slate-600 mt-2 max-w-3xl">Upload your CV and get a clear, evidence-based answer: <span className="font-medium">is it good enough for the role, what's strong, and what to fix</span>. Final decisions stay with a human recruiter.</p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Section title="1. Job description" right={<button onClick={handleCreateJob} className="text-sm px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50">Save job</button>}>
+            <label className="block text-sm font-medium mb-1">Position</label>
+            <select value={jobTitle} onChange={e=>onJobTitleChange(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3">
+              {Object.keys(DEFAULT_SKILLS).map(r => <option key={r} value={r}>{r}</option>)}
+              <option value="Custom Role">Custom Role</option>
+            </select>
+            <label className="block text-sm font-medium mb-1">Experience level</label>
+            <input value={experience} onChange={e=>setExperience(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3" />
+            <label className="block text-sm font-medium mb-1">Required skills (comma-separated)</label>
+            <textarea value={requiredSkills} onChange={e=>setRequiredSkills(e.target.value)} rows={3} className="w-full border border-slate-300 rounded-lg px-3 py-2" />
+            <p className="text-xs text-slate-500 mt-2">Saved jobs: {jobs.length}</p>
+          </Section>
+
+          <Section title="2. Candidate application">
+            <form onSubmit={handleSubmit} className="space-y-3">
+              <div>
+                <label className="block text-sm font-medium mb-1">Candidate name *</label>
+                <input value={name} onChange={e=>setName(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="Full name" />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium mb-1">Email</label>
+                  <input value={email} onChange={e=>setEmail(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="name@email.com" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">GitHub profile/repo URL</label>
+                  <input value={github} onChange={e=>setGithub(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="https://github.com/username" />
+                </div>
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">LinkedIn URL (authorized/user-provided only; no scraping)</label>
+                <input value={linkedin} onChange={e=>setLinkedin(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="https://linkedin.com/in/..." />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">LinkedIn/profile summary (optional, user-provided)</label>
+                <textarea value={linkedinProfile} onChange={e=>setLinkedinProfile(e.target.value)} rows={2} className="w-full border border-slate-300 rounded-lg px-3 py-2" placeholder="Paste authorized/profile-export summary if available" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">Resume (PDF, DOCX, or image) *</label>
+                <input type="file" accept=".pdf,.docx,image/*" onChange={e=>setResume(e.target.files?.[0] || null)} className="w-full text-sm" />
+                <p className="text-xs text-slate-500 mt-1">PDF/DOCX extracted server-side (PyMuPDF/python-docx). Images use OCR when Tesseract is installed.</p>
+              </div>
+              {error && <div className="rounded-lg bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 text-sm">{error}</div>}
+              <button type="submit" disabled={loading} className="bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-medium px-4 py-2.5 rounded-lg">
+                {loading ? "Analyzing CV..." : "Screen & add to shortlist"}
+              </button>
+            </form>
+          </Section>
+        </div>
+
+        {result && (
+          <div className="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Section title="3. CV verdict (AI-assisted)" right={<Badge tone={verdictTone}>{a.verdict || "Assessment ready"}</Badge>}>
+              <div className="space-y-3 mb-4">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-xs text-slate-500">CV Rating</div>
+                  <div className="text-2xl font-bold text-slate-900">{a.cv_rating_out_of_10 ?? Math.round(((a.overall_score ?? m.overall_match_percent ?? 0) / 10) * 10) / 10}<span className="text-base font-medium text-slate-500"> / 10</span></div>
+                </div>
+                <ScoreBar label="Overall CV score" value={a.overall_score ?? m.overall_match_percent ?? 0} />
+                <ScoreBar label="Role match" value={a.role_match_score ?? m.overall_match_percent ?? 0} />
+                <ScoreBar label="CV quality" value={a.cv_quality_score ?? 0} />
+              </div>
+              <p className="text-sm text-slate-700 mb-3">{a.summary}</p>
+              <div className="mb-3">
+                <div className="text-sm font-medium mb-1">What's good</div>
+                <ul className="list-disc pl-5 text-sm text-slate-700 space-y-1">{(a.strengths||[]).map((s,i)=><li key={i}>{s}</li>)}</ul>
+              </div>
+              <div className="mb-3">
+                <div className="text-sm font-medium mb-1">What's missing / weak</div>
+                <ul className="list-disc pl-5 text-sm text-slate-700 space-y-1">{(a.gaps||[]).map((s,i)=><li key={i}>{s}</li>)}</ul>
+              </div>
+              <div className="mb-3">
+                <div className="text-sm font-medium mb-1">How to improve</div>
+                <ul className="list-disc pl-5 text-sm text-slate-700 space-y-1">{(a.improvements||[]).map((s,i)=><li key={i}>{s}</li>)}</ul>
+              </div>
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
+                <strong>Human review required:</strong> {a.recommendation} {a.fairness_note ? <span className="block mt-1 text-amber-800">{a.fairness_note}</span> : null}
+              </div>
+              <button onClick={handleStartInterview} disabled={chatLoading} className="mt-4 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium disabled:opacity-60">
+                {chatLoading && !interviewMeta.started ? "Starting..." : (interviewMeta.started ? "Restart interview" : "Start AI interview (chat)")}
+              </button>
+            </Section>
+
+            <Section title="Extracted resume data">
+              <div className="text-sm space-y-3">
+                <div><span className="font-medium">Extraction:</span> {ex?.resume_extraction?.method} ({ex?.resume_extraction?.chars_extracted || 0} chars) {ex?.resume_extraction?.warning && <span className="text-amber-700">— {ex.resume_extraction.warning}</span>}</div>
+                <div><div className="font-medium mb-1">Skills</div><div className="flex flex-wrap gap-1">{(ex?.skills||[]).slice(0,30).map(s=><Badge key={s} tone="blue">{s}</Badge>)}{(!ex?.skills?.length)&&<span className="text-slate-500">No skills detected.</span>}</div></div>
+                <div><div className="font-medium mb-1">Education</div><ul className="list-disc pl-5 text-slate-700">{(ex?.education||[]).slice(0,5).map((s,i)=><li key={i}>{s}</li>)}{(!ex?.education?.length)&&<li className="list-none text-slate-500">None detected.</li>}</ul></div>
+                <div><div className="font-medium mb-1">Projects / experience signals</div><ul className="list-disc pl-5 text-slate-700">{(ex?.projects||[]).slice(0,4).map((s,i)=><li key={i}>{s}</li>)}{(!ex?.projects?.length)&&<li className="list-none text-slate-500">No explicit project section detected.</li>}</ul></div>
+              </div>
+            </Section>
+
+            <Section title="Matching & evidence">
+              <div className="space-y-2 text-sm">
+                {(m?.details||[]).map((d,i)=> (
+                  <div key={i} className="border border-slate-200 rounded-lg p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">{d.requirement}</span>
+                      <Badge tone={d.status==="matched"?"green":d.status==="partial"?"amber":"red"}>{d.status} ({Math.round((d.score||0)*100)}%)</Badge>
+                    </div>
+                    <div className="text-slate-600 mt-1">{d.evidence}</div>
+                  </div>
+                ))}
+                <div className="pt-2 border-t border-slate-200">
+                  <div className="font-medium">GitHub</div>
+                  <div className="text-slate-700">{result?.evidence?.github?.summary || "No GitHub evidence."}</div>
+                  {!!result?.evidence?.github?.languages && Object.keys(result.evidence.github.languages).length>0 && (
+                    <div className="flex flex-wrap gap-1 mt-1">{Object.entries(result.evidence.github.languages).map(([k,v])=><Badge key={k}>{k}: {v}</Badge>)}</div>
+                  )}
+                </div>
+                <div className="pt-2 border-t border-slate-200">
+                  <div className="font-medium">LinkedIn / profile</div>
+                  <div className="text-slate-700">{result?.evidence?.linkedin?.summary}</div>
+                  {(result?.evidence?.linkedin?.notes||[]).map((n,i)=><div key={i} className="text-amber-700 text-xs mt-1">{n}</div>)}
+                </div>
+              </div>
+            </Section>
+          </div>
+        )}
+
+        {interviewMeta.started && (
+          <div className="mt-6">
+            <Section title="4. AI interview (live chat)" right={<div className="flex items-center gap-2"><Badge tone={interviewMeta.passed === true ? "green" : interviewMeta.passed === false ? "red" : "blue"}>{interviewMeta.done ? (interviewMeta.passed ? "Passed" : "Not passed") : "In progress"}</Badge><Badge tone="slate">Score: {interviewMeta.score ?? "-"} / 10</Badge></div>}>
+              <p className="text-sm text-slate-600 mb-3">One question at a time. Minimum score to pass: <span className="font-semibold">8/10</span>.</p>
+              <div className="border border-slate-200 rounded-xl bg-slate-50 p-3 h-80 overflow-y-auto space-y-3">
+                {chat.map((m, i) => (
+                  <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+                    <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${m.role === "user" ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-800"}`}>
+                      <div className="text-[11px] opacity-70 mb-1">{m.role === "user" ? "You" : "AI interviewer"}</div>
+                      <div className="whitespace-pre-wrap">{m.content}</div>
+                      {m.role === "user" && m.score != null && <div className={`text-[11px] mt-1 ${m.role === "user" ? "text-blue-100" : "text-slate-500"}`}>Answer score: {m.score}/10 {m.evaluation ? `— ${m.evaluation}` : ""}</div>}
+                    </div>
+                  </div>
+                ))}
+                {chatLoading && <div className="text-sm text-slate-500">AI is thinking...</div>}
+              </div>
+              {!interviewMeta.done ? (
+                <div className="mt-3 flex gap-2">
+                  <textarea value={chatInput} onChange={e=>setChatInput(e.target.value)} rows={3} className="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm" placeholder="Type your answer here..." />
+                  <button onClick={handleSendAnswer} disabled={chatLoading || !chatInput.trim()} className="self-end px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium disabled:opacity-60">Send</button>
+                </div>
+              ) : (
+                <div className={`mt-3 p-3 rounded-lg border text-sm ${interviewMeta.passed ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-rose-50 border-rose-200 text-rose-800"}`}>
+                  <strong>Final result:</strong> {interviewMeta.score}/10. {interviewMeta.passed ? "Passed ✅ (minimum 8/10 met)." : "Not passed ❌ (needs at least 8/10)."}
+                </div>
+              )}
+            </Section>
+          </div>
+        )}
+
+        <div className="mt-6">
+          <Section title="Recruiter dashboard / candidate list">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left border-b border-slate-200 text-slate-500">
+                    <th className="py-2 pr-3">Candidate</th><th className="py-2 pr-3">Score</th><th className="py-2 pr-3">Recommendation</th><th className="py-2 pr-3">Status</th><th className="py-2">Summary</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {candidates.length===0 && <tr><td colSpan="5" className="py-4 text-slate-500">No candidates screened yet.</td></tr>}
+                  {candidates.map(c => (
+                    <tr key={c.id} className="border-b border-slate-100 align-top">
+                      <td className="py-2 pr-3"><div className="font-medium">{c.name}</div><div className="text-xs text-slate-500">{c.email}</div></td>
+                      <td className="py-2 pr-3"><div>{Math.round(c.assessment?.overall_score||0)}%</div></td>
+                      <td className="py-2 pr-3">{c.assessment?.recommendation || "—"}</td>
+                      <td className="py-2 pr-3"><Badge>{c.status}</Badge></td>
+                      <td className="py-2 text-slate-600">{(c.assessment?.summary||"").slice(0,140)}{(c.assessment?.summary||"").length>140?"…":""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Section>
+        </div>
+
+        <p className="text-xs text-slate-500 mt-6">Prototype decision-support tool. It extracts and compares documented evidence (resume, GitHub, user-provided profile). It does not make final hiring decisions.</p>
+      </div>
+    </div>
+  );
+}

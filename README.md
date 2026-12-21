@@ -1,147 +1,84 @@
-# AI Recruiter System
+# AI Recruitment System (Prototype)
 
-A prototype of an AI-powered recruiter system that:
-- Posts job roles and screens candidates
-- Parses resumes (PDF, DOCX, images)
-- Ranks candidates on 8 dimensions (programming, DSA, backend, database, projects, GitHub, LinkedIn, communication)
-- Runs timed, adaptive AI interviews
-- Generates final interview reports
+Live app: **https://ai-recruiting-system.vercel.app**
 
-## 📋 Prerequisites (First-Time Setup)
+Evidence-based recruitment decision-support system. It extracts resume content, collects GitHub/profile evidence, compares documented skills to job requirements, and generates an explainable assessment for **human review**.
 
-Before running the project, your friend needs to install:
+> Important: This system does **not** auto-reject or auto-select candidates. Outputs are decision support only.
 
-1. **Node.js** (download from [nodejs.org](https://nodejs.org) - includes npm)
-2. **Git** (or use [GitHub Desktop](https://desktop.github.com))
+## Stack (this implementation)
+- **Frontend:** React + Vite + Tailwind CSS
+- **Backend:** Python + FastAPI
+- **Database:** SQLite by default (easy local run), configurable to PostgreSQL via `DATABASE_URL`
+- **Resume extraction:** PyMuPDF (PDF), python-docx (DOCX), optional Tesseract OCR for images
+- **NLP:** rule-based skill/entity extraction (spaCy-compatible structure; uses spaCy model when installed)
+- **Semantic matching:** Sentence Transformers (`all-MiniLM-L6-v2`) with lexical fallback
+- **LLM report/questions:** OpenAI or Gemini (optional) with safe fallback when no key is configured
+- **GitHub integration:** GitHub public REST API
+- **Auth:** JWT endpoints included (`/api/auth/register`, `/api/auth/login`)
 
-## 🚀 Step-by-Step: From Zero to Running
-
-### Step 1: Get the Project
-
-Open Command Prompt (cmd) or PowerShell and run:
-
-```cmd
-git clone https://github.com/farhanmugdho/AI-recruiting-system.git
-cd AI-recruiting-system
+## Project structure
+```text
+AI-Recruiting-System/
+├── api/                    # Vercel Python entry
+├── backend/                # FastAPI app + AI modules
+│   ├── main.py
+│   ├── config.py
+│   ├── database.py
+│   ├── models.py
+│   ├── schemas.py
+│   ├── auth.py
+│   ├── resume_parser.py
+│   ├── skill_extractor.py
+│   ├── github_analyzer.py
+│   ├── profile_analyzer.py
+│   ├── matching_engine.py
+│   ├── report_generator.py
+│   └── interview_generator.py
+├── frontend/               # React + Tailwind UI
+├── tests/
+├── requirements.txt
+├── docker-compose.yml
+├── .env.example
+└── README.md
 ```
 
-This downloads everything: the HTML file, server code, and all dependencies.
+## Run locally (recommended)
+### 1) Backend
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+copy .env.example .env   # then set OPENAI_API_KEY if you want LLM reports
+uvicorn backend.main:app --reload --port 8000
+```
 
-### Step 2: Install Packages
-
-```cmd
+### 2) Frontend
+```bash
+cd frontend
 npm install
+npm run dev
 ```
+Open http://localhost:5173 (Vite proxies `/api` to FastAPI).
 
-This installs `express`, `openai`, and `dotenv` (about 70 packages total). Wait for it to finish - you'll see output lines adding packages.
+## Core API
+- `POST /api/screen` (multipart): `name`, `email`, `github_url`, `linkedin_url`, `linkedin_profile_text`, `job_title`, `required_skills`, `resume` file � returns evidence-based CV review, verdict, and `cv_rating_out_of_10`
+- `GET /api/candidates` � recruiter dashboard data
+- `POST /api/interview/start` � start one-by-one AI interview chat for a screened candidate
+- `POST /api/interview/chat` � submit an answer and receive the next question/score (minimum **8/10** to pass)
+- `POST /api/interview/generate` � generate role-specific interview questions
+- `POST /api/jobs`, `GET /api/jobs`
+- `POST /api/auth/register`, `POST /api/auth/login`
+- `GET /api/health`
+## Notes / responsible use
+- **LinkedIn:** no automated scraping. Provide a URL and/or authorized/profile-export text.
+- **Evidence-based:** match scores show documented evidence and gaps; missing evidence != bad candidate.
+- **Human review required:** UI and API include explicit decision-support disclaimers.
+- **OCR:** image resumes require the Tesseract binary installed on the machine.
 
-### Step 3: Set Up Your OpenAI Key
-
-The project needs an OpenAI API key to work (screening and interview answers go through OpenAI's `gpt-4o-mini` model).
-
-```cmd
-copy .env.example .env
+## Docker
+```bash
+docker compose up --build
 ```
-
-Then edit the key:
-
-```cmd
-notepad .env
-```
-
-Replace the line:
-```
-OPENAI_API_KEY=sk-your-openai-api-key-here
-```
-
-with their actual key from [platform.openai.com/account/api-keys](https://platform.openai.com/account/api-keys).
-
-**Save and close notepad.**
-
-### Step 4: Start the Server
-
-```cmd
-node server.js
-```
-
-You should see:
-```
-AI Recruiter Server running at http://0.0.0.0:5000
-```
-
-If you get an error about a missing key, double-check the `.env` file.
-
-### Step 5: Open in Chrome
-
-```cmd
-start http://localhost:5000
-```
-
-Or simply open Chrome and go to:
-```
-http://localhost:5000
-```
-
-**You should now see the AI Recruiter System frontend.**
-
-## 🌐 Sharing on a Local Network (LAN)
-
-If you want to share with friends on the same Wi-Fi:
-
-1. Find your IP address: `ipconfig` (look for "IPv4 Address")
-2. Share that URL: `http://192.168.1.x:5000` (replace with your actual IP)
-3. Friends open that URL in their Chrome browsers
-
-**No code changes needed** - `server.js` already binds to `0.0.0.0` so it works on any network.
-
-## 🛠 How It Works
-
-### 1. Screen a Candidate
-- Select a role (SDE, UI/UX Designer, or Cybersecurity Engineer)
-- Enter candidate name, GitHub URL, LinkedIn URL
-- Upload a resume (PDF, DOCX, or photo of resume)
-- Click "Screen & add to shortlist"
-- The backend calls OpenAI to score on 8 dimensions
-- Candidates with **7/10+ score + skills listed** auto-qualify for interview
-
-### 2. Start Interview
-- Click "Start interview" on any qualified candidate
-- A timed 5-question adaptive interview begins
-- Questions get harder or easier based on answers
-- Each answer is evaluated by OpenAI
-
-### 3. View Report
-- After 5 questions, a final report generates
-- Shows technical score (0-100%), communication score, summary, strengths, weaknesses
-
-## ⚠️ Important Notes
-
-- **Cost**: Every screening and interview turn makes a real OpenAI API call using your key - this will use your API credits
-- **Key security**: The `.env` file is gitignored - your API key never reaches the browser or anyone else
-- **Offline parsing**: Resume text extraction (PDF/DOCX) happens in the browser - your server only receives the extracted text + OpenAI scores
-- **No claude.ai needed**: This version works entirely with your OpenAI account - no Claude dependency
-
-## 🔄 Commands Summary (Copy-Paste)
-
-```cmd
-:: Step 1: Clone
-git clone https://github.com/farhanmugdho/AI-recruiting-system.git
-cd AI-recruiting-system
-
-:: Step 2: Install
-npm install
-
-:: Step 3: Key
-copy .env.example .env
-:: (edit .env with your OpenAI key)
-
-:: Step 4: Start
-node server.js
-
-:: Step 5: Open Chrome
-start http://localhost:5000
-```
-
----
-
-**License**: Prototype for AI Recruiter System proposal.
+(Uses Postgres + backend; serve frontend separately in dev or build into `frontend/dist`.)

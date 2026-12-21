@@ -1,0 +1,6 @@
+# Full local/dev ML stack (optional)
+-r requirements.txt
+psycopg2-binary==2.9.10
+pytesseract==0.3.13
+spacy==3.8.7
+sentence-transformers==5.1.0
