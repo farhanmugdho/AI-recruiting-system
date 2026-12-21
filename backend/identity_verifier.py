@@ -184,6 +184,7 @@ def verify_identity(
     github_evidence: Optional[Dict[str, Any]] = None,
     linkedin_evidence: Optional[Dict[str, Any]] = None,
     portfolio_url: Any = "",
+    min_verification_score: int = 80,
 ) -> Dict[str, Any]:
     """Cross-check all identity signals. Never advance on an explicit mismatch."""
     submitted_name = normalize_text(name)
@@ -198,25 +199,51 @@ def verify_identity(
     checks: List[Dict[str, Any]] = []
 
     def check(signal: str, passed: bool, detail: str, blocking: bool = True) -> None:
-        checks.append({"signal": signal, "passed": bool(passed), "detail": detail, "blocking": bool(blocking)})
+        lower = signal.lower()
+        group = (
+            "CV" if lower.startswith("cv") else
+            "GitHub" if lower.startswith("github") else
+            "LinkedIn" if lower.startswith("linkedin") else
+            "Portfolio" if lower.startswith("portfolio") else
+            "Application"
+        )
+        checks.append({
+            "signal": signal,
+            "group": group,
+            "passed": bool(passed),
+            "detail": detail,
+            "blocking": bool(blocking),
+            "weight": 3 if blocking else 1,
+        })
         if not passed:
             (errors if blocking else warnings).append(detail)
 
     # Required signals. Without all of them there is nothing to compare.
-    if not submitted_name:
-        errors.append("Candidate name is required for identity verification.")
-    if not submitted_email or submitted_email not in extract_emails(submitted_email):
-        errors.append("A valid email address is required for identity verification.")
-    if not submitted_github:
-        errors.append("A valid GitHub profile URL is required, e.g. https://github.com/username.")
-    if not submitted_linkedin:
-        errors.append("A valid LinkedIn profile URL is required, e.g. https://linkedin.com/in/username.")
-    if not cv_text:
-        errors.append("The CV could not be read. Upload a text-based PDF/DOCX so the identity can be checked.")
-    if portfolio and not is_http_url(portfolio):
-        errors.append("Portfolio URL must be a valid http(s) address.")
+    check("Application name", bool(submitted_name), "Candidate name is required for identity verification.")
+    check(
+        "Application email",
+        bool(submitted_email) and submitted_email in extract_emails(submitted_email),
+        "A valid email address is required for identity verification.",
+    )
+    check(
+        "Application GitHub URL",
+        bool(submitted_github),
+        "A valid GitHub profile URL is required, e.g. https://github.com/username.",
+    )
+    check(
+        "Application LinkedIn URL",
+        bool(submitted_linkedin),
+        "A valid LinkedIn profile URL is required, e.g. https://linkedin.com/in/username.",
+    )
+    check(
+        "CV text",
+        bool(cv_text),
+        "The CV could not be read. Upload a text-based PDF/DOCX so the identity can be checked.",
+    )
+    if portfolio:
+        check("Portfolio URL", is_http_url(portfolio), "Portfolio URL must be a valid http(s) address.")
     if errors:
-        return _result(False, errors, warnings, checks, {})
+        return _result(False, errors, warnings, checks, {}, min_verification_score)
 
     cv_emails = extract_emails(cv_text)
     cv_github = extract_links(cv_text, "github")
@@ -376,7 +403,7 @@ def verify_identity(
         else:
             check("Portfolio", True, "Portfolio URL recorded.")
 
-    return _result(not errors, errors, warnings, checks, signals)
+    return _result(not errors, errors, warnings, checks, signals, min_verification_score)
 
 
 def _result(
@@ -385,11 +412,27 @@ def _result(
     warnings: List[str],
     checks: List[Dict[str, Any]],
     signals: Dict[str, Any],
+    min_score: int = 80,
 ) -> Dict[str, Any]:
+    # Blocking checks (name/email/profile contradictions) carry weight 3;
+    # optional corroboration warnings carry weight 1. This makes the percentage
+    # a useful "how well verified is this identity?" signal, not just a boolean.
+    earned = sum(int(c.get("weight", 1)) for c in checks if c.get("passed"))
+    possible = sum(int(c.get("weight", 1)) for c in checks)
+    verification_score = round((earned / possible) * 100) if possible else 0
+    min_score = max(0, min(100, int(min_score or 80)))
+    eligible = bool(verified and verification_score >= min_score)
+
     summary = (
-        "Identity confirmed across the submitted details, CV, GitHub and LinkedIn."
-        if verified
+        "Identity confirmed across the submitted details, CV, GitHub and LinkedIn "
+        f"({verification_score}% verification score)."
+        if eligible
         else "Identity verification failed: " + " ".join(errors)
+        if not verified
+        else (
+            f"Identity has contradictions cleared but scored {verification_score}%, "
+            f"below the {min_score}% required for interview prep. Missing: " + " ".join(warnings)
+        )
     )
     return {
         "verified": bool(verified),
@@ -398,6 +441,9 @@ def _result(
         "errors": errors,
         "warnings": warnings,
         "checks": checks,
+        "groups": ["Application", "CV", "GitHub", "LinkedIn", "Portfolio"],
+        "verification_score": verification_score,
+        "required_score": min_score,
         "signals": signals,
-        "eligible_for_interview": bool(verified),
+        "eligible_for_interview": eligible,
     }

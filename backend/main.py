@@ -18,6 +18,7 @@ from .profile_analyzer import analyze_profile
 from .matching_engine import semantic_match
 from .report_generator import generate_ai_report
 from .interview_generator import generate_interview_questions, next_interview_turn, first_interview_question
+from .roles import ROLE_GROUPS, role_titles, role_by_title
 from .config import settings
 
 Base.metadata.create_all(bind=engine)
@@ -33,13 +34,45 @@ app.add_middleware(
 )
 
 
-def _require_verified(candidate) -> None:
-    """Block the interview round unless all identity signals were verified."""
+def _interview_eligibility(candidate) -> dict:
+    """Step-by-step gate for interview prep: identity + 80% score required."""
     details = candidate.identity_details or {}
+    identity_score = float(details.get("verification_score") or 0)
+    assessment = candidate.assessment
+    try:
+        overall_score = float(assessment.overall_score or 0) if assessment else 0.0
+    except (TypeError, ValueError):
+        overall_score = 0.0
+    required = int(settings.interview_min_score_percent or 80)
+    identity_required = int(details.get("required_score") or settings.identity_min_score_percent or 80)
+
+    reasons = []
     if not candidate.identity_verified or not details.get("verified"):
+        reasons.append("identity verification failed")
+    if identity_score < identity_required:
+        reasons.append(
+            f"identity check score {identity_score:.0f}% is below the required {identity_required}%"
+        )
+    if overall_score < required:
+        reasons.append(f"CV score {overall_score:.0f}% is below the required {required}%")
+
+    return {
+        "eligible": not reasons,
+        "reasons": reasons,
+        "identity_score": round(identity_score),
+        "identity_required": identity_required,
+        "overall_score": round(overall_score),
+        "required_percent": required,
+    }
+
+
+def _require_verified(candidate) -> None:
+    """Block the interview round unless every gate passes."""
+    gate = _interview_eligibility(candidate)
+    if not gate["eligible"]:
         raise HTTPException(
             status_code=403,
-            detail="Identity verification failed: this candidate is not eligible for the interview round.",
+            detail="Interview prep is locked: " + "; ".join(gate["reasons"]) + ".",
         )
 
 
@@ -52,6 +85,12 @@ def _interview_deadline() -> tuple:
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": settings.app_name}
+
+
+# -------------------- CSE role catalog --------------------
+@app.get("/api/roles")
+def list_roles():
+    return {"groups": ROLE_GROUPS, "titles": role_titles()}
 
 
 # -------------------- Auth (JWT) --------------------
@@ -148,6 +187,7 @@ async def screen_candidate(
         resume_text=resume_text,
         github_evidence=github,
         linkedin_evidence=profile,
+        min_verification_score=settings.identity_min_score_percent,
     )
     if not identity["verified"]:
         raise HTTPException(status_code=400, detail=identity["summary"])
@@ -210,8 +250,10 @@ async def screen_candidate(
         "extracted": extracted,
         "evidence": {"github": github, "linkedin": profile, "identity": identity},
         "identity": identity,
+        "role": role_by_title(job_title),
         "match": match,
         "report": report,
+        "eligibility": _interview_eligibility(candidate),
         "disclaimer": "Decision-support only. No automatic rejection or selection was performed. A human recruiter should review the evidence."
     }
 
@@ -233,6 +275,8 @@ def list_candidates(db: Session = Depends(get_db), user=Depends(auth.require_use
             "resume_filename": c.resume_filename,
             "status": c.status,
             "identity_verified": bool(c.identity_verified and (c.identity_details or {}).get("verified")),
+            "identity_score": (c.identity_details or {}).get("verification_score", 0),
+            "eligibility": _interview_eligibility(c),
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "assessment": {
                 "overall_score": a.overall_score,
@@ -259,6 +303,8 @@ def get_candidate(candidate_id: int, db: Session = Depends(get_db), user=Depends
         "resume_filename": c.resume_filename, "status": c.status,
         "identity_verified": bool(c.identity_verified and (c.identity_details or {}).get("verified")),
         "identity": c.identity_details,
+        "identity_score": (c.identity_details or {}).get("verification_score", 0),
+        "eligibility": _interview_eligibility(c),
         "resume_text_preview": (c.resume_text or "")[:2000],
         "assessment": {
             "overall_score": a.overall_score,

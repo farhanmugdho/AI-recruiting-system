@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     llm_provider: str = "openai"  # openai | gemini
     llm_model: str = "gpt-4o-mini"
     answer_time_limit_seconds: int = 15  # hard limit for each interview answer
+    identity_min_score_percent: int = 80  # minimum step-by-step verification score
+    interview_min_score_percent: int = 80  # minimum CV score to unlock interview prep
 
     class Config:
         env_file = ".env"

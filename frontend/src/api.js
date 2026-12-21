@@ -54,6 +54,12 @@ export async function getJobs() {
   return res.json();
 }
 
+export async function getRoles() {
+  const res = await fetch("/api/roles");
+  if (!res.ok) return { groups: [], titles: [] };
+  return res.json();
+}
+
 export async function createJob(payload) {
   const res = await fetch("/api/jobs", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(payload) });
   if (!res.ok) throw await readError(res, "Failed to create job");

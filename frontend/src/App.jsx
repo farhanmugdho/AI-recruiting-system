@@ -1,14 +1,34 @@
 ﻿import React, { useEffect, useRef, useState } from "react";
-import { screenCandidate, getCandidates, startInterview, sendInterviewAnswer, getJobs, createJob } from "./api";
+import { screenCandidate, getCandidates, startInterview, sendInterviewAnswer, getJobs, createJob, getRoles } from "./api";
 
 const ANSWER_TIME_LIMIT_SECONDS = 15;
 const ANSWER_TIME_LIMIT_MS = ANSWER_TIME_LIMIT_SECONDS * 1000;
 
 const DEFAULT_SKILLS = {
   "Junior Software Engineer": "Python, Java, Data Structures, Algorithms, SQL, REST APIs, OOP, Git",
+  "Frontend Engineer": "React, Next.js, TypeScript, JavaScript, HTML, CSS, Tailwind, Accessibility, Web Performance, Git",
+  "Backend Engineer": "Python, Java, Spring Boot, Go, Node.js, .NET, SQL, PostgreSQL, MongoDB, REST, Redis, Docker",
+  "DevOps Engineer": "Docker, Kubernetes, Terraform, CI/CD, GitHub Actions, Jenkins, AWS, Linux, Bash, Git",
+  "Machine Learning (ML) Engineer": "Python, PyTorch, TensorFlow, scikit-learn, Machine Learning, Feature Store, Model Deployment, FastAPI, SQL, Docker",
+  "Data Analyst / BI Engineer": "SQL, Python, Pandas, NumPy, Tableau, Power BI, Excel, Data Visualization, Statistics, Git",
+  "QA / SDET (Software Development Engineer in Test)": "Testing, Unit Testing, Integration Testing, Playwright, Selenium, Load Testing, Python, JavaScript, CI/CD, Git",
+  "Embedded Systems Engineer": "C, C++, Rust, RTOS, Microcontrollers, SPI, I2C, UART, Debugging, Git",
+  "Product Manager (Technical PM)": "Product Management, Roadmapping, Requirements, Analytics, SQL, Agile, Communication, User Research, Metrics, Documentation",
   "UI/UX Designer": "Figma, User Research, Wireframing, Prototyping, Usability Testing, Interaction Design",
   "Cybersecurity Engineer": "Network Security, Threat Analysis, SIEM, Incident Response, Linux, Scripting",
 };
+
+// Used until /api/roles loads; the full 40+ role catalog comes from the backend.
+const FALLBACK_ROLE_GROUPS = [
+  {
+    group: "CSE roles",
+    roles: Object.entries(DEFAULT_SKILLS).map(([title, skills]) => ({
+      title,
+      description: "",
+      skills: skills.split(", "),
+    })),
+  },
+];
 
 function Badge({ children, tone = "slate" }) {
   const tones = {
@@ -46,6 +66,7 @@ function Section({ title, children, right }) {
 
 export default function App() {
   const [jobs, setJobs] = useState([]);
+  const [roleCatalog, setRoleCatalog] = useState(FALLBACK_ROLE_GROUPS);
   const [jobTitle, setJobTitle] = useState("Junior Software Engineer");
   const [experience, setExperience] = useState("0-2 years");
   const [requiredSkills, setRequiredSkills] = useState(DEFAULT_SKILLS["Junior Software Engineer"]);
@@ -71,6 +92,15 @@ export default function App() {
     deadline: null, timeLimitSeconds: ANSWER_TIME_LIMIT_SECONDS,
   });
 
+  const allRoles = roleCatalog.flatMap((g) => g.roles || []);
+  const selectedRole = allRoles.find((r) => r.title === jobTitle);
+  const eligibility = result?.eligibility || {};
+  const prepUnlocked = Boolean(eligibility.eligible);
+  const identityChecks = result?.identity?.checks || [];
+  const identityGroups = (result?.identity?.groups || ["Application", "CV", "GitHub", "LinkedIn", "Portfolio"])
+    .map((name) => ({ name, checks: identityChecks.filter((c) => c.group === name) }))
+    .filter((g) => g.checks.length > 0);
+
   function resetInterviewState() {
     setChat([]);
     setChatInput("");
@@ -86,12 +116,18 @@ export default function App() {
   async function refresh() {
     try { setCandidates(await getCandidates()); } catch {}
     try { setJobs(await getJobs()); } catch {}
+    try {
+      const data = await getRoles();
+      if (data?.groups?.length) setRoleCatalog(data.groups);
+    } catch {}
   }
   useEffect(() => { refresh(); }, []);
 
   function onJobTitleChange(v) {
     setJobTitle(v);
-    if (DEFAULT_SKILLS[v]) setRequiredSkills(DEFAULT_SKILLS[v]);
+    const role = allRoles.find((r) => r.title === v);
+    if (role?.skills?.length) setRequiredSkills(role.skills.join(", "));
+    else if (DEFAULT_SKILLS[v]) setRequiredSkills(DEFAULT_SKILLS[v]);
   }
 
   async function handleSubmit(e) {
@@ -126,6 +162,10 @@ export default function App() {
 
   async function handleStartInterview() {
     if (!result?.candidate?.id) return;
+    if (!prepUnlocked) {
+      setError("Interview prep is locked: " + (eligibility.reasons || []).join("; ") + ".");
+      return;
+    }
     setError(""); setChatLoading(true);
     resetInterviewState();
     try {
@@ -239,11 +279,20 @@ export default function App() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Section title="1. Job description" right={<button onClick={handleCreateJob} className="text-sm px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50">Save job</button>}>
-            <label className="block text-sm font-medium mb-1">Position</label>
-            <select value={jobTitle} onChange={e=>onJobTitleChange(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3">
-              {Object.keys(DEFAULT_SKILLS).map(r => <option key={r} value={r}>{r}</option>)}
+            <label className="block text-sm font-medium mb-1">Position ({allRoles.length} CSE roles)</label>
+            <select value={jobTitle} onChange={e=>onJobTitleChange(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-2">
+              {roleCatalog.map((group) => (
+                <optgroup key={group.group} label={group.group}>
+                  {(group.roles || []).map((role) => <option key={role.title} value={role.title}>{role.title}</option>)}
+                </optgroup>
+              ))}
               <option value="Custom Role">Custom Role</option>
             </select>
+            {selectedRole?.description && (
+              <div className="mb-3 rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-sm text-blue-900">
+                <span className="font-medium">{selectedRole.title}:</span> {selectedRole.description}
+              </div>
+            )}
             <label className="block text-sm font-medium mb-1">Experience level</label>
             <input value={experience} onChange={e=>setExperience(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3" />
             <label className="block text-sm font-medium mb-1">Required skills (comma-separated)</label>
@@ -321,8 +370,18 @@ export default function App() {
               <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
                 <strong>Human review required:</strong> {a.recommendation} {a.fairness_note ? <span className="block mt-1 text-amber-800">{a.fairness_note}</span> : null}
               </div>
-              <button onClick={handleStartInterview} disabled={chatLoading} className="mt-4 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium disabled:opacity-60">
-                {chatLoading && !interviewMeta.started ? "Starting..." : (interviewMeta.started ? "Restart interview" : "Start AI interview (chat)")}
+              <div className={`mt-4 p-3 rounded-lg border text-sm ${prepUnlocked ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-rose-50 border-rose-200 text-rose-900"}`}>
+                <div className="font-medium mb-1">
+                  {prepUnlocked ? "Interview prep unlocked" : "Interview prep locked (80% minimum)"}
+                </div>
+                <div className="text-xs">Identity check: {eligibility.identity_score ?? result?.identity?.verification_score ?? 0}% / {eligibility.identity_required ?? result?.identity?.required_score ?? 80}% required · CV score: {Math.round(eligibility.overall_score ?? a.overall_score ?? m.overall_match_percent ?? 0)}% / {eligibility.required_percent ?? 80}% required</div>
+                {!prepUnlocked && (eligibility.reasons || []).length > 0 && (
+                  <ul className="list-disc pl-5 mt-1 text-xs">{(eligibility.reasons || []).map((reason, i) => <li key={i}>{reason}</li>)}</ul>
+                )}
+              </div>
+              <ScoreBar label="Identity verification score" value={result?.identity?.verification_score ?? 0} />
+              <button onClick={handleStartInterview} disabled={chatLoading || !prepUnlocked} className="mt-3 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium disabled:opacity-50" title={prepUnlocked ? "Start interview" : "Reach 80% on both scores to unlock interview prep"}>
+                {chatLoading && !interviewMeta.started ? "Starting..." : (interviewMeta.started ? "Restart interview" : prepUnlocked ? "Start AI interview (chat)" : "Interview prep locked — need 80%")}
               </button>
             </Section>
 
@@ -369,6 +428,42 @@ export default function App() {
                   {(result?.identity?.warnings||[]).map((w,i)=><div key={i} className="text-amber-700 text-xs mt-1">Note: {w}</div>)}
                 </div>
               </div>
+            </Section>
+          </div>
+        )}
+
+        {result && (
+          <div className="mt-6">
+            <Section title="Step-by-step identity check (CV → GitHub → LinkedIn)" right={<div className="flex flex-wrap gap-2 justify-end"><Badge tone={result.identity?.verified ? "green" : "red"}>{result.identity?.verified ? "Matched" : "Mismatch"}</Badge><Badge tone={prepUnlocked ? "green" : "amber"}>{result.identity?.verification_score ?? 0}% verified · need {result.identity?.required_score ?? 80}%</Badge></div>}>
+              <p className="text-sm text-slate-600 mb-4">Each source is checked in order. Contradictions block the interview; missing corroboration lowers the verification score.</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {identityGroups.map((group) => {
+                  const passed = group.checks.filter((c) => c.passed).length;
+                  return (
+                    <div key={group.name} className="border border-slate-200 rounded-xl p-3">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="font-medium">{group.name}</span>
+                        <Badge tone={passed === group.checks.length ? "green" : "amber"}>{passed}/{group.checks.length}</Badge>
+                      </div>
+                      <ul className="space-y-2">
+                        {group.checks.map((check, i) => (
+                          <li key={i} className="text-xs leading-relaxed">
+                            <span className={check.passed ? "text-emerald-700" : check.blocking ? "text-rose-700" : "text-amber-700"}>
+                              {check.passed ? "✓" : check.blocking ? "✕" : "!"} {check.signal}
+                            </span>
+                            <div className="text-slate-600 mt-0.5">{check.detail}</div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })}
+              </div>
+              {(result?.identity?.warnings || []).length > 0 && (
+                <div className="mt-4 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+                  <strong>Not fully corroborated:</strong> {(result.identity.warnings || []).join(" ")}
+                </div>
+              )}
             </Section>
           </div>
         )}
@@ -430,7 +525,7 @@ export default function App() {
                   {candidates.map(c => (
                     <tr key={c.id} className="border-b border-slate-100 align-top">
                       <td className="py-2 pr-3"><div className="font-medium">{c.name}</div><div className="text-xs text-slate-500">{c.email}</div>{c.portfolio_url && <div className="text-xs text-slate-400 break-all">{c.portfolio_url}</div>}</td>
-                      <td className="py-2 pr-3"><Badge tone={c.identity_verified ? "green" : "red"}>{c.identity_verified ? "Verified" : "Not verified"}</Badge></td>
+                      <td className="py-2 pr-3"><Badge tone={c.identity_verified ? "green" : "red"}>{c.identity_verified ? "Verified" : "Not verified"}</Badge><div className="text-xs text-slate-500 mt-1">{c.identity_score ?? 0}% · {c.eligibility?.eligible ? "prep unlocked" : "prep locked"}</div></td>
                       <td className="py-2 pr-3"><div>{Math.round(c.assessment?.overall_score||0)}%</div></td>
                       <td className="py-2 pr-3">{c.assessment?.recommendation || "—"}</td>
                       <td className="py-2 pr-3"><Badge>{c.status}</Badge></td>
